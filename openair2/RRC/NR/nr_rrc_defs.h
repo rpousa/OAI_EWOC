@@ -188,6 +188,12 @@ typedef struct gNB_RRC_UE_s {
   /* non-NULL while this UE's bearers are being moved between two CU-UPs of this
    * CU-CP; see rrc_gNB_cuup_reloc.h */
   cuup_reloc_context_t *cuup_reloc;
+  /* E1 association to this UE's CU-UP was lost (e.g. the CU-UP was checkpointed
+   * and restored elsewhere). Its bearers are still alive in the CU-UP; when a
+   * CU-UP with the same gNB-CU-UP ID sets up E1 again, the UE is rebound to it
+   * (rrc_gNB_cuup.c). */
+  bool cuup_lost;
+  uint64_t lost_cuup_id;
   NR_MeasResults_t                  *measResults;
 
   bool as_security_active;

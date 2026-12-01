@@ -304,6 +304,24 @@ int rrc_gNB_process_e1_setup_req(sctp_assoc_t assoc_id, const e1ap_setup_req_t *
   RB_INSERT(rrc_cuup_tree, &rrc->cuups, cuup);
   rrc->num_cuups++;
 
+  /* A CU-UP that lost E1 and came back (restart of the association, or a
+   * checkpoint/restore of its container) still holds the bearer contexts of
+   * the UEs it served: rebind those UEs to the new association. */
+  rrc_gNB_ue_context_t *ue_p = NULL;
+  RB_FOREACH (ue_p, rrc_nr_ue_tree_s, &rrc->rrc_ue_head) {
+    gNB_RRC_UE_t *UE = &ue_p->ue_context;
+    if (!UE->cuup_lost || UE->lost_cuup_id != req->gNB_cu_up_id)
+      continue;
+    f1_ue_data_t ue_data = cu_get_f1_ue_data(UE->rrc_ue_id);
+    if (ue_data.e1_assoc_id != 0)
+      continue;
+    ue_data.e1_assoc_id = assoc_id;
+    bool ok = cu_update_f1_ue_data(UE->rrc_ue_id, &ue_data);
+    DevAssert(ok);
+    UE->cuup_lost = false;
+    LOG_I(NR_RRC, "UE %d: rebound to returning CU-UP ID %ld (assoc_id %d)\n", UE->rrc_ue_id, req->gNB_cu_up_id, assoc_id);
+  }
+
   remove_unassociated_e1_connections(rrc);
 
   MessageDef *msg_p = itti_alloc_new_message(TASK_RRC_GNB, 0, E1AP_SETUP_RESP);
@@ -318,6 +336,11 @@ int rrc_gNB_process_e1_setup_req(sctp_assoc_t assoc_id, const e1ap_setup_req_t *
 /* @brief invalidate (remove) all E1 assoc ID from UE contexts belonging to this CU-UP */
 static void invalidate_cuup_connections(gNB_RRC_INST *rrc, sctp_assoc_t e1_assoc_id)
 {
+  /* remember which CU-UP this was, so its UEs can be rebound if it comes back */
+  nr_rrc_cuup_container_t key = {.assoc_id = e1_assoc_id};
+  const nr_rrc_cuup_container_t *lost = RB_FIND(rrc_cuup_tree, &rrc->cuups, &key);
+  const bool have_id = lost != NULL && lost->setup_req != NULL;
+  const uint64_t lost_id = have_id ? lost->setup_req->gNB_cu_up_id : 0;
   rrc_gNB_ue_context_t *ue_context_p = NULL;
   RB_FOREACH(ue_context_p, rrc_nr_ue_tree_s, &rrc->rrc_ue_head) {
     gNB_RRC_UE_t *UE = &ue_context_p->ue_context;
@@ -333,7 +356,9 @@ static void invalidate_cuup_connections(gNB_RRC_INST *rrc, sctp_assoc_t e1_assoc
     ue_data.e1_assoc_id = 0;
     bool success = cu_update_f1_ue_data(ue_id, &ue_data);
     DevAssert(success);
-    LOG_W(NR_RRC, "CU-UP %d of UE %d is gone\n", e1_assoc_id, ue_id);
+    UE->cuup_lost = have_id;
+    UE->lost_cuup_id = lost_id;
+    LOG_W(NR_RRC, "CU-UP %d of UE %d is gone (CU-UP ID %lu kept for rebinding)\n", e1_assoc_id, ue_id, lost_id);
   }
 }
 
