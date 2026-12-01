@@ -175,7 +175,10 @@ for t in gnb:Dockerfile.gNB.ubuntu \
          nr-cuup:Dockerfile.nr-cuup.ubuntu \
          nr-ue:Dockerfile.nrUE.ubuntu ; do
   name=${t%%:*}; dfile=${t#*:}
-  ( docker build --progress=plain -t "oai-$name:$TAG" -f "docker/$dfile" \
+  # --network=host: the leaf images apt-get their runtime packages; on the
+  # testbed hosts the default build network can lose DNS/routing to the Ubuntu
+  # mirrors ("Unable to locate package libsctp1" after a silent apt update).
+  ( docker build --progress=plain --network=host -t "oai-$name:$TAG" -f "docker/$dfile" \
         --label "reloc.commit=$stamp" . >"$LOGDIR/oai-$name.log" 2>&1 ) &
   pids+=("$!:oai-$name")
 done
