@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
  */
 
+#include <signal.h>
+#include <pthread.h>
 #include "common/oai_version.h"
 #include "common/utils/simple_executable.h"
 #include "executables/softmodem-common.h"
@@ -115,8 +117,36 @@ f1ap_cudu_inst_t *getCxt(instance_t instanceP)
 }
 configmodule_interface_t *uniqCfg = NULL;
 
+/* E1 migration hold, for checkpoint/restore of the CU-UP with CRIU (which
+ * cannot dump the E1 SCTP socket): SIGUSR1 closes E1 and keeps the bearers,
+ * SIGUSR2 reconnects (openair2/E1AP/e1ap.c). Both signals are blocked in every
+ * thread and taken here with sigwait(), so nothing runs in signal context. */
+static sigset_t hold_sigs;
+static void *e1_hold_signal_thread(void *arg)
+{
+  (void)arg;
+  while (1) {
+    int sig;
+    if (sigwait(&hold_sigs, &sig) != 0)
+      continue; // interrupted (e.g. by a CRIU seize): wait again
+    if (sig == SIGUSR1) {
+      LOG_W(E1AP, "SIGUSR1: E1 hold requested\n");
+      e1ap_cuup_request_hold(1);
+    } else if (sig == SIGUSR2) {
+      LOG_W(E1AP, "SIGUSR2: E1 resume requested\n");
+      e1ap_cuup_request_hold(0);
+    }
+  }
+  return NULL;
+}
+
 int main(int argc, char **argv)
 {
+  // before any thread is created, so that all of them inherit the mask
+  sigemptyset(&hold_sigs);
+  sigaddset(&hold_sigs, SIGUSR1);
+  sigaddset(&hold_sigs, SIGUSR2);
+  pthread_sigmask(SIG_BLOCK, &hold_sigs, NULL);
   /// static configuration for NR at the moment
   if ((uniqCfg = load_configmodule(argc, argv, CONFIG_ENABLECMDLINEONLY)) == NULL) {
     exit_fun("[SOFTMODEM] Error, configuration module init failed\n");
@@ -158,6 +188,9 @@ int main(int argc, char **argv)
   AssertFatal(msg != NULL, "Send init to task for E1AP UP failed\n");
   itti_send_msg_to_task(TASK_CUUP_E1, 0, msg);
   LOG_D(E1AP, "Send E1AP REGISTER REQ to TASK_CUUP_E1\n");
+  pthread_t hold_thread;
+  AssertFatal(pthread_create(&hold_thread, NULL, e1_hold_signal_thread, NULL) == 0, "cannot start the E1 hold signal thread\n");
+  pthread_detach(hold_thread);
 
   #ifdef E2_AGENT
   //////////////////////////////////

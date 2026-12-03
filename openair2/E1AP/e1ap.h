@@ -42,4 +42,10 @@ int e1apCUUP_send_BEARER_CONTEXT_RELEASE_COMPLETE(sctp_assoc_t assoc_id, const e
 void *E1AP_CUUP_task(void *arg);
 
 void *E1AP_CUCP_task(void *arg);
+
+/* CU-UP E1 migration hold (CRIU cannot dump SCTP): hold=1 closes E1 and keeps
+ * the bearers, hold=0 reconnects and keeps the UE contexts on the E1 re-setup.
+ * Thread safe: only flags the request, the E1 task carries it out. */
+int e1ap_cuup_request_hold(int hold);
+int e1ap_cuup_is_held(void);
 #endif
