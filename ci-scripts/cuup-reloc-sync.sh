@@ -26,7 +26,7 @@
 #            tree's FlexRIC submodule, then comnetsemu_flexric:comnetsemu from
 #            DFS) -- only where the RIC runs.  auto = when this machine is the
 #            core (owns CORE_IP); 1 = always; 0 = never.
-#   CORE_IP=192.168.0.200   the core's address, as docker-compose-core.yml binds it
+#   CORE_IP=192.168.1.210   the core's address, as docker-compose-core.yml binds it
 #   DFS_DIR=../DFS          DFS checkout, for Dockerfile.comnetsemu_flexric
 #   BRANCH, TAG
 
@@ -39,7 +39,7 @@ TAG=${TAG:-reloc}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)}
 LOGDIR=${LOGDIR:-/tmp/cuup-reloc-logs}
 FLEXRIC=${FLEXRIC:-auto}
-CORE_IP=${CORE_IP:-192.168.0.200}
+CORE_IP=${CORE_IP:-192.168.1.210}
 
 full=0; build=1; force=0
 for a in "$@"; do
