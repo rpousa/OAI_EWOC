@@ -117,10 +117,12 @@ f1ap_cudu_inst_t *getCxt(instance_t instanceP)
 }
 configmodule_interface_t *uniqCfg = NULL;
 
-/* E1 migration hold, for checkpoint/restore of the CU-UP with CRIU (which
- * cannot dump the E1 SCTP socket): SIGUSR1 closes E1 and keeps the bearers,
- * SIGUSR2 reconnects (openair2/E1AP/e1ap.c). Both signals are blocked in every
- * thread and taken here with sigwait(), so nothing runs in signal context. */
+/* Migration hold, for checkpoint/restore of the CU-UP with CRIU (which cannot
+ * dump SCTP sockets): SIGUSR1 closes E1 (bearers keep running,
+ * openair2/E1AP/e1ap.c) and the E2 agent's association to the nearRT-RIC
+ * (FlexRIC agent e2_agent.c, subscriptions dropped); SIGUSR2 reconnects both.
+ * Both signals are blocked in every thread and taken here with sigwait(), so
+ * nothing runs in signal context. */
 static sigset_t hold_sigs;
 static void *e1_hold_signal_thread(void *arg)
 {
@@ -130,11 +132,17 @@ static void *e1_hold_signal_thread(void *arg)
     if (sigwait(&hold_sigs, &sig) != 0)
       continue; // interrupted (e.g. by a CRIU seize): wait again
     if (sig == SIGUSR1) {
-      LOG_W(E1AP, "SIGUSR1: E1 hold requested\n");
+      LOG_W(E1AP, "SIGUSR1: E1 (and E2) hold requested\n");
       e1ap_cuup_request_hold(1);
+#ifdef E2_AGENT
+      hold_agent_api(1);
+#endif
     } else if (sig == SIGUSR2) {
-      LOG_W(E1AP, "SIGUSR2: E1 resume requested\n");
+      LOG_W(E1AP, "SIGUSR2: E1 (and E2) resume requested\n");
       e1ap_cuup_request_hold(0);
+#ifdef E2_AGENT
+      hold_agent_api(0);
+#endif
     }
   }
   return NULL;
