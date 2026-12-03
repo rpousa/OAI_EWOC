@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-CSSL-1.0
  */
 
+#include <stdatomic.h>
 #include "e1ap.h"
 #include "e1ap_common.h"
 #include "gnb_config.h"
@@ -164,6 +165,31 @@ int e1apCUCP_handle_SETUP_REQUEST(sctp_assoc_t assoc_id, e1ap_upcp_inst_t *inst,
   return 0;
 }
 
+/* E1 "migration hold" (CU-UP only), for checkpoint/restore of the CU-UP with
+ * CRIU, which cannot dump SCTP sockets. e1ap_cuup_request_hold(1) closes the E1
+ * association and stops the reconnect timer; the UE contexts, PDCP and GTP-U
+ * keep running. e1ap_cuup_request_hold(0) reconnects; the E1 Setup that follows
+ * then keeps the UE contexts instead of resetting them (38.463 8.2.3 reset), and
+ * the CU-CP rebinds its UEs to the returning gNB-CU-UP ID.
+ * Requests come from another thread (telnet), so they are only flagged here and
+ * carried out by the E1 task itself (a TIMER_HAS_EXPIRED message wakes it). */
+static atomic_int e1_hold_cmd = 0; // 1 = hold requested, 2 = resume requested
+static atomic_bool e1_held = false;
+static bool e1_keep_ctx = false;
+
+int e1ap_cuup_request_hold(int hold)
+{
+  atomic_store(&e1_hold_cmd, hold ? 1 : 2);
+  MessageDef *m = itti_alloc_new_message(TASK_CUUP_E1, 0, TIMER_HAS_EXPIRED);
+  itti_send_msg_to_task(TASK_CUUP_E1, 0, m);
+  return 0;
+}
+
+int e1ap_cuup_is_held(void)
+{
+  return atomic_load(&e1_held);
+}
+
 int e1apCUUP_handle_SETUP_RESPONSE(sctp_assoc_t assoc_id, e1ap_upcp_inst_t *inst, const E1AP_E1AP_PDU_t *pdu)
 {
   UNUSED(assoc_id);
@@ -181,7 +207,13 @@ int e1apCUUP_handle_SETUP_RESPONSE(sctp_assoc_t assoc_id, e1ap_upcp_inst_t *inst
   }
   free_e1ap_cuup_setup_response(&out);
 
-  e1_reset(); // reset all UE contexts, if any: see 38.463 sec 8.2.3
+  if (e1_keep_ctx) {
+    // re-setup after a migration hold: the CU-CP still has these UEs
+    e1_keep_ctx = false;
+    LOG_W(E1AP, "E1 Setup after hold: keeping the UE contexts (no E1 reset)\n");
+  } else {
+    e1_reset(); // reset all UE contexts, if any: see 38.463 sec 8.2.3
+  }
   return 0;
 }
 
@@ -655,6 +687,28 @@ void e1_task_handle_sctp_association_ind(E1_t type, instance_t instance, sctp_ne
  */
 static void e1apHandleTimer(instance_t myInstance)
 {
+  e1ap_upcp_inst_t *inst = getCxtE1(myInstance);
+  const int cmd = atomic_exchange(&e1_hold_cmd, 0);
+  if (cmd == 1) {
+    if (!atomic_load(&e1_held)) {
+      e1_keep_ctx = true;
+      if (inst->sockState == SCTP_STATE_ESTABLISHED) {
+        MessageDef *m = itti_alloc_new_message(TASK_CUUP_E1, 0, SCTP_CLOSE_ASSOCIATION);
+        SCTP_CLOSE_ASSOCIATION(m).assoc_id = inst->cuup.assoc_id;
+        itti_send_msg_to_task(TASK_SCTP, myInstance, m);
+      }
+      inst->sockState = SCTP_STATE_CLOSED;
+      atomic_store(&e1_held, true);
+      LOG_W(E1AP, "E1 hold: closed association %d, not reconnecting until resumed\n", inst->cuup.assoc_id);
+    }
+    return;
+  }
+  if (cmd == 2 && atomic_load(&e1_held)) {
+    atomic_store(&e1_held, false);
+    LOG_W(E1AP, "E1 resume: reconnecting to the CU-CP\n");
+  }
+  if (atomic_load(&e1_held))
+    return; // a pending reconnect timer while held
   LOG_W(E1AP, "Try to reconnect to CP\n");
   if (getCxtE1(myInstance)->sockState != SCTP_STATE_ESTABLISHED)
     e1_task_send_sctp_association_req(TASK_CUUP_E1, myInstance, &getCxtE1(myInstance)->net_config);

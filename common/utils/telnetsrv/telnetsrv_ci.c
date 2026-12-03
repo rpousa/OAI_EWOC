@@ -420,6 +420,36 @@ static int set_pusch_target_snr(char *buf, int debug, telnet_printfunc_t prnt)
   return 0;
 }
 
+/* E1 migration hold of a CU-UP (openair2/E1AP/e1ap.c), for CRIU checkpoints:
+ * "ci e1_hold" closes E1 and keeps the bearers, "ci e1_resume" reconnects. */
+extern int e1ap_cuup_request_hold(int hold);
+extern int e1ap_cuup_is_held(void);
+
+static int e1_hold(char *buf, int debug, telnet_printfunc_t prnt)
+{
+  UNUSED(buf);
+  UNUSED(debug);
+  e1ap_cuup_request_hold(1);
+  for (int i = 0; i < 100 && !e1ap_cuup_is_held(); i++)
+    usleep(10000);
+  usleep(100000); // let TASK_SCTP close the socket
+  if (!e1ap_cuup_is_held())
+    ERROR_MSG_RET("E1 hold FAILED\n");
+  prnt("E1 held\n");
+  return 0;
+}
+
+static int e1_resume(char *buf, int debug, telnet_printfunc_t prnt)
+{
+  UNUSED(buf);
+  UNUSED(debug);
+  e1ap_cuup_request_hold(0);
+  for (int i = 0; i < 100 && e1ap_cuup_is_held(); i++)
+    usleep(10000);
+  prnt(e1ap_cuup_is_held() ? "E1 resume FAILED\n" : "E1 resume requested\n");
+  return 0;
+}
+
 static telnetshell_cmddef_t cicmds[] = {
     {"get_single_rnti", "", get_single_rnti},
     {"force_reestab", "[rnti(hex,opt)]", trigger_reestab},
@@ -433,6 +463,8 @@ static telnetshell_cmddef_t cicmds[] = {
     {"trigger_n2_ho", "[neighbour_pci(uint32_t),ueId(uint32_t)]", rrc_gNB_trigger_n2_ho},
     {"set_pusch_target_snr", "[somelongSNR(dec)]", set_pusch_target_snr},
     {"pdu_session_release", "[gNB_ue_ngap_id(int,opt)]", trigger_ngap_pdu_session_release},
+    {"e1_hold", "", e1_hold},
+    {"e1_resume", "", e1_resume},
     {"", "", NULL},
 };
 

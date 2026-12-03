@@ -37,7 +37,9 @@ E2=${E2:-ON}
 EXTRA=${EXTRA:-}
 TAG=${TAG:-reloc}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)}
-LOGDIR=${LOGDIR:-/tmp/cuup-reloc-logs}
+# per user: a /tmp/cuup-reloc-logs left by another user (or a sudo run) is not
+# writable, tee fails, and with pipefail a good build is reported as failed
+LOGDIR=${LOGDIR:-/tmp/cuup-reloc-logs-$(id -un)}
 FLEXRIC=${FLEXRIC:-auto}
 CORE_IP=${CORE_IP:-192.168.1.210}
 
@@ -67,6 +69,7 @@ self_sum=$(md5sum "$self" | cut -d' ' -f1)
 
 cd "$(dirname "$self")/.."
 mkdir -p "$LOGDIR"
+[ -w "$LOGDIR" ] || { echo "log dir $LOGDIR is not writable -- set LOGDIR=" >&2; exit 1; }
 DFS_DIR=$(readlink -f "${DFS_DIR:-$PWD/../DFS}")
 
 # The RIC (FlexRIC daemon + xApps) runs on the core only, and its images carry
